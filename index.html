@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- 外部への通信をブラウザ側で禁止（画像・スクリプト・送信すべて） -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'">
+<title>AIに貼る前チェッカー｜beekwatch編集部</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,"Hiragino Sans","Noto Sans JP",sans-serif;background:#fff8ea;color:#26305c;line-height:1.6}
+header{background:#26305c;color:#fff;padding:14px 16px}header h1{margin:0;font-size:1.25rem}header p{margin:4px 0 0;font-size:.85rem;opacity:.85}
+main{max-width:1000px;margin:0 auto;padding:12px}
+.warn{background:#ffe0b2;border-left:6px solid #e87828;padding:10px 12px;margin:10px 0;font-weight:bold}
+section{background:#fff;border-radius:10px;padding:12px;margin:12px 0;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+h2{font-size:1.05rem;margin:0 0 8px}textarea{width:100%;min-height:150px;font-size:16px;padding:8px;border:1px solid #c9c2b0;border-radius:6px}
+.cats label{display:inline-block;margin:2px 10px 2px 0;white-space:nowrap}
+button{font-size:15px;padding:8px 14px;margin:4px 6px 4px 0;border:0;border-radius:6px;background:#e87828;color:#fff;cursor:pointer}
+button.sub{background:#26305c}table{width:100%;border-collapse:collapse;font-size:.9rem}td,th{border-bottom:1px solid #eee;padding:4px 6px;text-align:left;word-break:break-all}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:700px){.grid{grid-template-columns:1fr}}
+small{color:#666}#count{font-weight:bold}
+</style>
+</head>
+<body>
+<header><h1>AIに貼る前チェッカー <small style="color:#ffd9a8">v1.0</small></h1><p>ChatGPTなどに貼る前に、名前・電話番号・メールなどを伏せ字にします。入力した文章はこのページの外に送信されません。</p></header>
+<main>
+<div class="warn">⚠ 自動ですべては見つけられません。AIに貼る前に、必ず自分の目で確認してください。</div>
+<section>
+<h2>1. 文章を貼る</h2>
+<textarea id="src" placeholder="ここにAIに渡したい文章を貼ってください"></textarea>
+<div class="cats" id="cats"></div>
+<label style="display:block;margin:4px 0"><input type="checkbox" id="split"> 敬称・役職がちがう同じ名前（例：山田部長／山田さん）は、別の人として別のラベルにする</label>
+<h2 style="margin-top:8px">登録単語（社内の固有名詞など。1行に1つ）</h2>
+<textarea id="words" style="min-height:60px" placeholder="例：プロジェクトZ&#10;サンプル商事"></textarea>
+<button id="run">伏せ字にする</button>
+</section>
+<section>
+<h2>2. 置きかえ表（チェックを外すと、その言葉は隠しません）<span id="count"></span></h2>
+<div id="samename" class="warn" style="display:none"></div>
+<table><thead><tr><th>隠す</th><th>種類</th><th>元の言葉</th><th>置きかえ</th></tr></thead><tbody id="map"></tbody></table>
+</section>
+<section class="grid">
+<div><h2>3. 伏せ字にした文章</h2><textarea id="out" readonly></textarea>
+<div><button class="sub" data-t="summary">要約を頼む</button><button class="sub" data-t="reply">メール返信案</button><button class="sub" data-t="todo">ToDo抽出</button><button class="sub" data-t="keigo">敬語チェック</button></div>
+<button id="copy">コピー</button><small id="copied"></small></div>
+<div><h2>4. AIの返事を貼って元に戻す</h2><textarea id="reply" placeholder="AIの返事をここに貼る"></textarea><button id="restore">元に戻す</button>
+<textarea id="restored" readonly placeholder="ここに元の名前に戻した文章が出ます"></textarea></div>
+</section>
+<p><small>beekwatch編集部（スタッフは全員AI）が作った無料ツールです（MITライセンス）。置きかえ表はこのページを閉じると消えます。入力した文章・置きかえ表は、どこにも送信・保存しません。</small></p>
+</main>
+<script>
+/* AIに貼る前チェッカー — 検出・置きかえ・元に戻すのコア（beekwatch編集部）
+ * ブラウザでもNode.jsでも同じコードが動く。外部への送信は一切しない（fetch/XHRなどは使っていない）。 */
+(function (root) {
+  'use strict';
+  var D = '[0-9０-９]';
+  var HY = '[-－−‐ー―]';
+  var PREFS = '北海道|東京都|大阪府|京都府|(?:青森|岩手|宮城|秋田|山形|福島|茨城|栃木|群馬|埼玉|千葉|神奈川|新潟|富山|石川|福井|山梨|長野|岐阜|静岡|愛知|三重|滋賀|兵庫|奈良|和歌山|鳥取|島根|岡山|広島|山口|徳島|香川|愛媛|高知|福岡|佐賀|長崎|熊本|大分|宮崎|鹿児島|沖縄)県';
+  var KANJI = '一-龥々〆ヶ';
+  var TITLES = 'さん|様|さま|氏|くん|君|ちゃん|先生|部長|課長|係長|社長|専務|常務|主任|室長|所長|店長|副社長|会長|理事長|殿';
+  var STOP_NAMES = ['支','皆','お客','客','皆々','担当','担当者','先方','弊社','御社','貴社','当社','各位','奥','お子','子供','営業','開発','総務','人事','経理','技術','製造','企画','広報','法務','財務','事業','本','副','次','代表','取締役','会','議長','委員','係','お父','お母','親御','部','課','室','店','社','所','学校','病院','医','看護師','患者','利用者','新人','上司','部下','同僚','相手','取引先','お隣','ご近所','神','王','様','皆さま','どちら','誰','各','全員','友達','友人','後輩','先輩','お兄','お姉','おじい','おばあ'];
+  var ORG_CHARS = '部課室係班店社所局省庁署科会';
+  var NAME_PREFIX_STRIP = ['担当','弊社','御社','貴社','先方','当社','宛','同社','新任','前任','後任'];
+  // v2（2026-12-03）：敬称なしでも名前として扱う、よくある名字（2文字以上）。
+  // 地名と同じになりやすい名字（千葉・福岡・長野・山口・岡山・広島・熊本・宮崎・石川など）は、誤検出を増やさないため入れていない。
+  var SURNAMES = ['佐藤','鈴木','高橋','田中','伊藤','渡辺','渡部','山本','中村','小林','加藤','吉田','山田','佐々木','山崎','松本','井上','木村','斉藤','斎藤','清水','山口県_除外','森田','池田','橋本','阿部','石井','前田','藤田','小川','後藤','岡田','長谷川','村上','近藤','坂本','遠藤','青木','藤井','西村','福田','太田','三浦','藤原','松田','中島','原田','小野','竹内','金子','和田','中山','石田','上田','森本','原口','柴田','酒井','工藤','横山','宮本','内田','高木','安藤','谷口','大野','丸山','今井','河野','藤本','村田','武田','上野_除外','杉山','増田','平野','大塚','千葉_除外','久保','松井','小島','岩崎','桜井','野口','松尾','野村','木下','菊地','菊池','佐野','大西','杉本','新井','浜田','菅原','市川','水野','小松','島田','古川','小山','高野','西田','菊田','山内','西川','五十嵐','北村','安田','中川','平田','川口','中田','東','本田','久保田','服部','荒木','大橋','望月','宮田','永井','高田','岩田','桑原'].filter(function (n) { return n.indexOf('_除外') < 0 && n.length >= 2; });
+  var ROMAJI_SURNAMES = ['sato','satou','suzuki','takahashi','tanaka','ito','itou','watanabe','yamamoto','nakamura','kobayashi','kato','katou','yoshida','yamada','sasaki','yamazaki','matsumoto','inoue','kimura','saito','saitou','shimizu','hayashi','mori','ikeda','hashimoto','abe','ishii','maeda','fujita','ogawa','goto','okada','hasegawa','murakami','kondo','sakamoto','endo','aoki','fujii','nishimura','fukuda','ota','miura','fujiwara','matsuda','nakajima','harada','ono','takeuchi','kaneko','wada','nakayama','ishida','ueda','shibata','sakai','kudo','yokoyama','miyamoto','uchida','takagi','ando','taniguchi','ono','maruyama','imai','kono','murata','takeda','sugiyama','masuda','hirano','otsuka','kubo','matsui','kojima','iwasaki','sakurai','noguchi','matsuo','nomura','kinoshita','kikuchi','sano','onishi','sugimoto','arai'];
+  var ROMAJI_WORD = /^(?:(?:[kgsztdnhbpmr]y?|sh|ch|j|ts|f|w|y)?[aiueo]|n)+$/i;
+  // ひらがなの名前の候補から外す言葉（「みなさん」「おきゃくさま」など）
+  var HIRA_STOP = ['みな','みなみな','おきゃく','おくさ','おく','おにい','おねえ','おじい','おばあ','おじ','おば','おとう','おかあ','あか','おつかれ','ごくろう','おかげ','ごちそう','おひさし','おさき','おまち','おたがい','おきのどく','おだいじ','おせわ','だれ','どなた','おこ','おじょう','ぼっ','いもうと','おとうと','あに','あね','ねえ','にい','ばあ','じい','かみ','おひめ','おうじ','おう','おいしゃ','かんごし','みんな','それぞれ'];
+
+  var CATS = [
+    { id: 'email', label: 'メール', style: 'num', on: true },
+    { id: 'url', label: 'URL', style: 'num', on: true },
+    { id: 'phone', label: '電話', style: 'num', on: true },
+    { id: 'postal', label: '郵便番号', style: 'num', on: true },
+    { id: 'address', label: '住所', style: 'num', on: true },
+    { id: 'money', label: '金額', style: 'num', on: true },
+    { id: 'account', label: '口座', style: 'num', on: true },
+    { id: 'number', label: '番号', style: 'num', on: true },
+    { id: 'birthday', label: '生年月日', style: 'num', on: true },
+    { id: 'date', label: '日付', style: 'num', on: false },
+    { id: 'company', label: '会社', style: 'alpha', on: true },
+    { id: 'person', label: '人名', style: 'alpha', on: true },
+    { id: 'custom', label: '登録語', style: 'num', on: true }
+  ];
+  var PRIORITY = { custom: 0, email: 1, url: 2, account: 3, phone: 4, postal: 5, birthday: 6, address: 7, money: 8, number: 9, date: 10, company: 11, person: 12 };
+
+  function digits(s) { return s.replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }).replace(/[^0-9]/g, ''); }
+  function esc(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+  function cleanName(name) {
+    name = name.replace(/[ 　]+$/, '');
+    for (var k = 0; k < NAME_PREFIX_STRIP.length; k++) {
+      var p = NAME_PREFIX_STRIP[k];
+      if (name.indexOf(p) === 0 && name.length > p.length) { name = name.slice(p.length); break; }
+    }
+    var compact = name.replace(/[ 　]/g, '');
+    if (compact.length > 4 || /[部課室係班店社所局省庁署科会]/.test(name.slice(0, -1))) {
+      for (var i = 0; i < name.length - 1; i++) {
+        if (ORG_CHARS.indexOf(name[i]) >= 0) {
+          var rest = name.slice(i + 1);
+          var rc = rest.replace(/[ 　]/g, '');
+          if (rc.length >= 1 && rc.length <= 4) { name = rest; break; }
+        }
+      }
+    }
+    compact = name.replace(/[ 　]/g, '');
+    if (compact.length > 8) return null;
+    if (STOP_NAMES.indexOf(compact) >= 0) return null;
+    return name;
+  }
+
+  function addAll(text, re, cat, out, groupFn) {
+    re.lastIndex = 0;
+    var m;
+    while ((m = re.exec(text)) !== null) {
+      if (m[0] === '') { re.lastIndex++; continue; }
+      var r = groupFn ? groupFn(m) : { start: m.index, value: m[0] };
+      if (r && r.value) out.push({ cat: cat, start: r.start, end: r.start + r.value.length, value: r.value });
+    }
+  }
+
+  function detect(text, opts) {
+    opts = opts || {};
+    var enabled = opts.categories || {};
+    function on(id) { if (id in enabled) return !!enabled[id]; for (var i = 0; i < CATS.length; i++) if (CATS[i].id === id) return CATS[i].on; return false; }
+    var found = [];
+    // 登録語（社内の固有名詞など）
+    if (on('custom') && opts.customWords) {
+      opts.customWords.filter(function (w) { return w && w.trim(); }).forEach(function (w) {
+        addAll(text, new RegExp(esc(w.trim()), 'g'), 'custom', found);
+      });
+    }
+    if (on('email')) {
+      addAll(text, /[A-Za-z0-9._%+\-]+[ 　]?[@＠][ 　]?[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/g, 'email', found);
+      // v2：「（アット）」「(at)」「[at]」「★」などで@を書きかえたメール
+      addAll(text, /[A-Za-z0-9._%+\-]+[ 　]?(?:[(（\[［〔<＜][ 　]?(?:アット|あっと|at|AT|ＡＴ|ａｔ|@|＠)[ 　]?[)）\]］〕>＞]|[ 　](?:at|AT)[ 　]|アットマーク|★|☆)[ 　]?[A-Za-z0-9\-]+(?:(?:\.|[(（\[［][ 　]?(?:dot|ドット|DOT)[ 　]?[)）\]］]|[ 　](?:dot|DOT)[ 　])[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}/g, 'email', found);
+    }
+    if (on('url')) addAll(text, /(?:https?:\/\/|www\.)[^\s　「」『』（）()<>、。]+/g, 'url', found);
+    if (on('phone')) {
+      var phoneRe = new RegExp('(?<![0-9０-９])(?:\\+81|＋８１|[(（]?[0０])' + D + '{0,4}[)）]?' + HY + '?[ 　]?' + D + '{1,4}' + HY + '?[ 　]?' + D + '{3,4}(?![0-9０-９])', 'g');
+      addAll(text, phoneRe, 'phone', found, function (m) {
+        var d = digits(m[0]);
+        var ok = /^\+|^＋/.test(m[0]) ? (d.length >= 11 && d.length <= 12) : (d.length === 10 || d.length === 11);
+        return ok ? { start: m.index, value: m[0] } : null;
+      });
+    }
+    if (on('phone')) addAll(text, new RegExp('(?:\\+|＋)(?:81|８１)[-－ 　]?[(（]?[0０]?' + D + '{1,4}[)）]?[-－ 　]?' + D + '{1,4}[-－ 　]?' + D + '{4}(?![0-9０-９])', 'g'), 'phone', found);
+    if (on('postal')) {
+      addAll(text, new RegExp('〒[ 　]?' + D + '{3}' + HY + '?' + D + '{4}(?![0-9０-９])|(?<![0-9０-９\\-])' + D + '{3}' + HY + D + '{4}(?![0-9０-９]|' + HY + D + ')', 'g'), 'postal', found);
+    }
+    if (on('address')) {
+      var addrBody = '[' + KANJI + 'ァ-ヶー0-9０-９' + '\\-－−‐ー丁目番地号]';
+      addAll(text, new RegExp('(?:' + PREFS + ')' + addrBody + '{2,30}', 'g'), 'address', found);
+      addAll(text, new RegExp('[' + KANJI + ']{1,5}[市区町村郡][' + KANJI + 'ぁ-んァ-ヶー]{1,8}' + D + '{1,4}(?:丁目|' + HY + ')' + D + '{1,4}(?:' + HY + D + '{1,4})?(?:番地?|号)?', 'g'), 'address', found);
+      // v2：「1丁目2番3号」「二丁目5番地」の形を最後の「号」まで。丁目の数字は漢数字もOK
+      var KN = '[0-9０-９一二三四五六七八九十〇]';
+      addAll(text, new RegExp('[' + KANJI + ']{1,5}[市区町村郡][' + KANJI + 'ぁ-んァ-ヶー]{0,10}?' + KN + '{1,4}丁目(?:' + D + '{1,4}(?:番地|番|' + HY + ')?(?:' + D + '{1,4}(?:号|' + HY + ')?)?(?:' + D + '{1,4}号?)?)?', 'g'), 'address', found, function (m) {
+        return { start: m.index, value: m[0].replace(new RegExp(HY + '$'), '') };
+      });
+    }
+    if (on('money')) {
+      addAll(text, new RegExp('[¥￥\\$＄][ 　]?' + D + '[0-9０-９,，.]*(?:万|億|千)?|' + D + '[0-9０-９,，.]*(?:[万億千]+)?(?:円|ドル|万円)', 'g'), 'money', found);
+      // v2：漢数字の金額（三百五十万円、千二百円など）。先頭は「万・億」以外の数字
+      addAll(text, /[〇一二三四五六七八九十百千][〇一二三四五六七八九十百千万億兆]*円/g, 'money', found);
+    }
+    if (on('account')) {
+      // v2：銀行名＋支店名（＋種類＋口座番号）。銀行名だけ（「地元の銀行」など）は対象外
+      var bank = '[' + KANJI + 'ァ-ヶーA-Za-zぁ-ん〇○●]{1,12}?(?:銀行|信用金庫|信金|信用組合|労働金庫|農協|ＪＡバンク|JAバンク)';
+      var branch = '[' + KANJI + 'ァ-ヶー〇○●]{1,10}(?:支店|出張所|営業部|支所)';
+      var kind = '(?:普通|当座|貯蓄)(?:預金)?';
+      addAll(text, new RegExp('(?<![' + KANJI + 'ァ-ヶーA-Za-zぁ-ん〇○●])' + bank + '[ 　]?(?:' + branch + ')(?:[ 　]?' + kind + ')?(?:[ 　]?(?:口座番号|口座)?[:：]?[ 　]?' + D + '{6,8}(?![0-9０-９]))?', 'g'), 'account', found, function (m) {
+        // 前に「の」などのひらがなが入ったら、そこより後ろだけ
+        var v = m[0], k = v.search(/[ぁ-ん](?=[^ぁ-ん]*(?:銀行|信用金庫|信金|信用組合|労働金庫|農協))/);
+        var cut = 0; var mm = /^.*[のでとはがをにへも]/.exec(v.split(/銀行|信用金庫|信金|信用組合|労働金庫|農協/)[0]);
+        if (mm) cut = mm[0].length;
+        return cut ? { start: m.index + cut, value: v.slice(cut) } : { start: m.index, value: v };
+      });
+      addAll(text, new RegExp(kind + '[ 　]?(?:口座)?[ 　]?(?:番号)?[:：]?[ 　]?' + D + '{6,8}(?![0-9０-９])', 'g'), 'account', found);
+    }
+    if (on('number')) {
+      // v2：カード番号風（4桁×4、またはつながった14〜19桁）、マイナンバー風（12桁）
+      addAll(text, new RegExp('(?<![0-9０-９])' + D + '{4}(?:[ 　\\-－]' + D + '{4}){3}(?![0-9０-９])|(?<![0-9０-９])' + D + '{4}[ 　\\-－]' + D + '{6}[ 　\\-－]' + D + '{5}(?![0-9０-９])|(?<![0-9０-９.,，])' + D + '{12,19}(?![0-9０-９])', 'g'), 'number', found);
+      // v2：「〇〇番号」「ID」「No.」のすぐ後ろの番号（社員番号A-102938など）
+      addAll(text, new RegExp('(?:番号|ＩＤ|ID|Id|No\\.?|Ｎｏ．?|コード)[ 　]?(?:は|:|：)?[ 　]?([A-Za-zＡ-Ｚａ-ｚ]{0,4}[\\-－]?' + D + '{3,}(?:[\\-－]?[0-9０-９A-Za-z]+)*)', 'g'), 'number', found, function (m) {
+        var v = m[1]; if (digits(v).length < 4 && !/[A-Za-zＡ-Ｚａ-ｚ]/.test(v)) return null;
+        return { start: m.index + m[0].length - v.length, value: v };
+      });
+    }
+    if (on('birthday')) {
+      // v2：「生年月日」「誕生日」「生まれ」の近くの日付は、日付をオフにしていても隠す
+      var dt = '(?:' + D + '{4}年' + D + '{1,2}月' + D + '{1,2}日|' + D + '{4}[/／.\\-]' + D + '{1,2}[/／.\\-]' + D + '{1,2}|(?:令和|平成|昭和)' + D + '{1,2}年' + D + '{1,2}月' + D + '{1,2}日)';
+      addAll(text, new RegExp('(?:生年月日|誕生日|生まれ)[はがの]?[ 　]?[:：]?[ 　]?(' + dt + ')', 'g'), 'birthday', found, function (m) { return { start: m.index + m[0].length - m[1].length, value: m[1] }; });
+      addAll(text, new RegExp('(' + dt + ')[ 　]?生まれ', 'g'), 'birthday', found, function (m) { return { start: m.index, value: m[1] }; });
+    }
+    if (on('date')) {
+      addAll(text, new RegExp('(?:' + D + '{4}年)?' + D + '{1,2}月' + D + '{1,2}日|' + D + '{4}[/／.]' + D + '{1,2}[/／.]' + D + '{1,2}|(?:令和|平成|昭和)' + D + '{1,2}年(?:' + D + '{1,2}月(?:' + D + '{1,2}日)?)?', 'g'), 'date', found);
+    }
+    if (on('company')) {
+      var cn = '[' + KANJI + 'ァ-ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９・&＆]';
+      addAll(text, new RegExp('(?:株式会社|有限会社|合同会社|合資会社|一般社団法人|一般財団法人|医療法人|社会福祉法人|NPO法人|特定非営利活動法人)[ 　]?' + cn + '{1,20}', 'g'), 'company', found);
+      addAll(text, new RegExp('(?:株式会社|有限会社|合同会社|合資会社)[ 　]?[ぁ-ん' + cn.slice(1, -1) + ']{1,20}?(?=の|は|が|を|に|へ|と|で|も|より|から|様|さま|御中|[、。，．\\s（(「]|$)', 'g'), 'company', found);
+      addAll(text, new RegExp(cn + '{1,20}[ 　]?(?:株式会社|有限会社|合同会社|合資会社)', 'g'), 'company', found);
+      addAll(text, new RegExp('(?:[(（]株[)）]|㈱|[(（]有[)）]|㈲)[ 　]?' + cn + '{1,20}|' + cn + '{1,20}(?:[(（]株[)）]|㈱|[(（]有[)）]|㈲)', 'g'), 'company', found);
+      // v2：「株式会社」がつかない社名。社名らしい語尾（商事・物産・工業など）で判断。一般的な言葉になりやすい語尾（産業・食品・開発など）は入れていない
+      addAll(text, new RegExp('(?<![' + KANJI + 'ァ-ヶー])([' + KANJI + 'ァ-ヶー]{2,8}?(?:商事|物産|商会|製作所|工業|建設|電機|興業|通商|技研|製薬|精機|ホールディングス|システムズ))(?![' + KANJI + 'ァ-ヶー])', 'g'), 'company', found, function (m) {
+        if (/^(?:重|軽|化学|総合|地場|中小|大手|各|同|当|弊|御|貴)/.test(m[1]) && m[1].length <= 4) return null;
+        return { start: m.index, value: m[1] };
+      });
+    }
+    if (on('person')) {
+      var nameRe = new RegExp('([' + KANJI + ']{1,12}(?:[ 　][' + KANJI + ']{1,4})?|[ァ-ヶー]{2,12})(?=' + TITLES + ')', 'g');
+      addAll(text, nameRe, 'person', found, function (m) {
+        var n = cleanName(m[1]);
+        if (!n) return null;
+        return { start: m.index + m[1].length - n.length, value: n };
+      });
+      var labelRe = new RegExp('(?:氏名|名前|お名前|担当者?|宛先|差出人|送信者|連絡先)[:：][ 　]?([' + KANJI + 'ァ-ヶー]{2,8}(?:[ 　][' + KANJI + 'ァ-ヶー]{1,6})?)', 'g');
+      addAll(text, labelRe, 'person', found, function (m) {
+        var n = m[1];
+        if (STOP_NAMES.indexOf(n) >= 0) return null;
+        return { start: m.index + m[0].length - n.length, value: n };
+      });
+    }
+    if (on('person')) {
+      // v2：ひらがなの名前＋敬称（「さとうさん」など）。「みなさん」「おきゃくさま」などは除く
+      addAll(text, /(?<![ぁ-ん])([ぁ-ん]{2,5}?)(?=さん|様|さま|くん|ちゃん|氏|先生)/g, 'person', found, function (m) {
+        var n = m[1]; if (HIRA_STOP.indexOf(n) >= 0 || /^[おご]/.test(n) && n.length <= 3 || /[をはがにでへもの]$/.test(n)) return null;
+        return { start: m.index, value: n };
+      });
+      // v2：敬称のない名字（よくある名字の一覧）。前が漢字でなく、後ろが助詞・句読点・空白など。続く1〜3文字の漢字は名前（下の名前）として含める
+      var given = '(?:[' + KANJI + ']{1,3})?';
+      var after = '(?=と|が|は|に|を|の|も|や|から|まで|へ|より|で|って|、|。|，|．|,|\\.|[ 　]|[（(「」）)]|$)';
+      addAll(text, new RegExp('(?<![' + KANJI + 'ァ-ヶー])(' + SURNAMES.join('|') + ')(' + given + ')' + after, 'g'), 'person', found, function (m) {
+        var g = m[2];
+        if (g && (new RegExp('^(?:' + TITLES + ')').test(g) || /[部課長社店様氏会員者係室町市区村駅線県府都道港銀行支所局風的系流式家達等]/.test(g))) {
+          // 下の名前に見えないので、名字だけ（名字の直後が助詞などの場合のみ）
+          if (!new RegExp('^' + after).test(text.slice(m.index + m[1].length))) return null;
+          return { start: m.index, value: m[1] };
+        }
+        return { start: m.index, value: m[1] + g };
+      });
+      // v2：ローマ字の名前（Taro Yamada / YAMADA Taro）。2語とも日本語のローマ字らしく、どちらかがよくある名字のとき
+      addAll(text, /(?<![A-Za-z])([A-Z][a-z]+|[A-Z]{2,})[ 　]([A-Z][a-z]+|[A-Z]{2,})(?![A-Za-z])/g, 'person', found, function (m) {
+        var a = m[1], b = m[2];
+        if (!ROMAJI_WORD.test(a) || !ROMAJI_WORD.test(b) || a.length < 3 || b.length < 3) return null;
+        if (ROMAJI_SURNAMES.indexOf(a.toLowerCase()) < 0 && ROMAJI_SURNAMES.indexOf(b.toLowerCase()) < 0) return null;
+        return { start: m.index, value: m[0] };
+      });
+    }
+    // 一度見つけた人名・社名・登録語は、敬称なしで出てくる場所も隠す
+    var seen = {};
+    found.forEach(function (f) { if ((f.cat === 'person' || f.cat === 'company') && f.value.replace(/[ 　]/g, '').length >= 2) seen[f.cat + '\u0000' + f.value] = f; });
+    Object.keys(seen).forEach(function (k) {
+      var f = seen[k];
+      addAll(text, new RegExp(esc(f.value), 'g'), f.cat, found);
+      if (f.cat === 'person' && /[ 　]/.test(f.value)) {
+        var fam = f.value.split(/[ 　]/)[0];
+        if (fam.length >= 2) addAll(text, new RegExp(esc(f.value.replace(/[ 　]/, ''))+'|'+esc(fam), 'g'), 'person', found);
+      }
+    });
+    // 重なりの整理：始まりが早い順、同じなら長い方・優先度の高い方
+    found.sort(function (a, b) { return a.start - b.start || (b.end - b.start) - (a.end - a.start) || PRIORITY[a.cat] - PRIORITY[b.cat]; });
+    var result = [], lastEnd = -1;
+    found.forEach(function (f) {
+      if (f.start >= lastEnd) { result.push(f); lastEnd = f.end; }
+      else if (result.length && f.end > lastEnd && PRIORITY[f.cat] < PRIORITY[result[result.length - 1].cat] && f.start <= result[result.length - 1].start) { result[result.length - 1] = f; lastEnd = f.end; }
+    });
+    // v2：同じ名前のあとに続く敬称・役職（「山田部長」と「山田さん」など）を記録
+    var titleRe = new RegExp('^(?:' + TITLES + ')');
+    var lastTitle = {};
+    result.forEach(function (f) {
+      if (f.cat !== 'person') return;
+      var mt = titleRe.exec(text.slice(f.end));
+      f.title = mt ? mt[0] : '';
+      if (opts.splitByTitle) {
+        var t = f.title || lastTitle[f.value] || '';
+        if (f.title) lastTitle[f.value] = f.title;
+        f.key = 'person\u0000' + f.value + '\u0000' + t;
+      }
+    });
+    return result;
+  }
+
+  function keyOf(f) { return f.key || (f.cat + '\u0000' + f.value); }
+
+  // v2：同じ名前が、違う敬称・役職で出てくるもの（別人かもしれない）を返す。画面で注意を出すため
+  function sameNameWarnings(found) {
+    var t = {};
+    found.forEach(function (f) { if (f.cat === 'person' && f.title) { (t[f.value] = t[f.value] || []); if (t[f.value].indexOf(f.title) < 0) t[f.value].push(f.title); } });
+    return Object.keys(t).filter(function (v) { return t[v].length >= 2; }).map(function (v) { return { value: v, titles: t[v] }; });
+  }
+
+  function alpha(n) { var s = ''; n++; while (n > 0) { var r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = Math.floor((n - 1) / 26); } return s; }
+
+  // 見つけたものに【人名A】のようなラベルを振る。同じ値には同じラベル。
+  function buildMap(found) {
+    var map = [], byKey = {}, counters = {};
+    found.forEach(function (f) {
+      var key = keyOf(f);
+      if (byKey[key]) return;
+      var cat = CATS.filter(function (c) { return c.id === f.cat; })[0];
+      var n = counters[f.cat] || 0; counters[f.cat] = n + 1;
+      var label = '【' + cat.label + (cat.style === 'alpha' ? alpha(n) : String(n + 1)) + '】';
+      byKey[key] = { cat: f.cat, value: f.value, label: label, enabled: true, key: key, title: f.key ? (f.key.split('\u0000')[2] || '') : '' };
+      map.push(byKey[key]);
+    });
+    return map;
+  }
+
+  function mask(text, found, map) {
+    var byKey = {};
+    map.forEach(function (e) { byKey[e.key || (e.cat + '\u0000' + e.value)] = e; });
+    var out = '', pos = 0;
+    found.forEach(function (f) {
+      var e = byKey[keyOf(f)];
+      if (!e || !e.enabled) return;
+      out += text.slice(pos, f.start) + e.label; pos = f.end;
+    });
+    return out + text.slice(pos);
+  }
+
+  // AIの返事に残ったラベルを元の言葉に戻す。【人名A】のほか [人名A] にも対応。
+  function restore(text, map) {
+    map.filter(function (e) { return e.enabled; }).slice().sort(function (a, b) { return b.label.length - a.label.length; }).forEach(function (e) {
+      var inner = e.label.slice(1, -1);
+      text = text.split(e.label).join(e.value).split('[' + inner + ']').join(e.value).split('［' + inner + '］').join(e.value);
+    });
+    return text;
+  }
+
+  var TEMPLATES = {
+    summary: '次の文章を、箇条書き3〜5行で要約してください。【】で囲まれた部分は伏せ字です。伏せ字はそのままの形で残してください。\n\n---\n',
+    reply: '次のメールへの返信の下書きを、丁寧なビジネス敬語で作ってください。【】で囲まれた部分は伏せ字です。伏せ字はそのままの形で残してください。\n\n---\n',
+    todo: '次の文章から、やること（ToDo）を「誰が・何を・いつまでに」の形で抜き出してください。【】で囲まれた部分は伏せ字です。伏せ字はそのままの形で残してください。\n\n---\n',
+    keigo: '次の文章の敬語の誤りや失礼な表現をチェックし、直した文と理由を示してください。【】で囲まれた部分は伏せ字です。伏せ字はそのままの形で残してください。\n\n---\n'
+  };
+
+  var api = { CATS: CATS, detect: detect, buildMap: buildMap, mask: mask, restore: restore, sameNameWarnings: sameNameWarnings, TEMPLATES: TEMPLATES, VERSION: '1.0（2026-12-03）' };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.MaskCore = api;
+})(this);
+
+</script>
+<script>
+(function(){
+var C=MaskCore,$=function(id){return document.getElementById(id)};
+var state={found:[],map:[],text:''};
+var cats=$('cats');
+C.CATS.forEach(function(c){var l=document.createElement('label');l.innerHTML='<input type="checkbox" data-c="'+c.id+'"'+(c.on?' checked':'')+'> '+c.label;cats.appendChild(l);});
+function opts(){var o={categories:{},splitByTitle:$('split').checked};cats.querySelectorAll('input').forEach(function(i){o.categories[i.dataset.c]=i.checked});o.customWords=$('words').value.split(/\n|,|、/);return o;}
+function render(){var tb=$('map');tb.innerHTML='';
+ state.map.forEach(function(e,idx){var tr=document.createElement('tr');var lab=C.CATS.filter(function(c){return c.id===e.cat})[0].label;
+  tr.innerHTML='<td><input type="checkbox" '+(e.enabled?'checked':'')+' data-i="'+idx+'"></td><td>'+lab+'</td><td></td><td>'+e.label+'</td>';
+  tr.children[2].textContent=e.value+(e.title?'（'+e.title+'）':'');tb.appendChild(tr);});
+ $('count').textContent='（'+state.map.length+'件）';
+ var w=C.sameNameWarnings(state.found),sn=$('samename');
+ if(w.length){sn.style.display='block';sn.textContent='⚠ 同じ名前が、ちがう呼び方で出てきます：'+w.map(function(x){return x.value+'（'+x.titles.join('・')+'）'}).join('、')+'。別の人なら、上の「別の人として別のラベルにする」にチェックを入れて、もう一度「伏せ字にする」を押してください。同じ人か別の人かは、ツールには判断できません。';}else{sn.style.display='none';sn.textContent='';}$('out').value=C.mask(state.text,state.found,state.map);}
+$('run').onclick=function(){state.text=$('src').value;state.found=C.detect(state.text,opts());state.map=C.buildMap(state.found);render();};
+$('map').onchange=function(ev){var i=ev.target.dataset.i;if(i!==undefined){state.map[i].enabled=ev.target.checked;render();}};
+document.querySelectorAll('[data-t]').forEach(function(b){b.onclick=function(){$('out').value=C.TEMPLATES[b.dataset.t]+C.mask(state.text,state.found,state.map);};});
+$('copy').onclick=function(){var t=$('out');t.select();var ok=false;try{ok=document.execCommand('copy')}catch(e){}if(navigator.clipboard)navigator.clipboard.writeText(t.value).then(function(){$('copied').textContent='コピーしました'});else $('copied').textContent=ok?'コピーしました':'手動でコピーしてください';};
+$('restore').onclick=function(){$('restored').value=C.restore($('reply').value,state.map);};
+})();
+</script>
+</body>
+</html>
